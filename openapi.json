@@ -3,7 +3,7 @@
   "info": {
     "title": "BONAGO Trading Assistant API",
     "version": "1.0.0",
-    "description": "Demo-only BONAGO market data and AI analysis. No order execution endpoints are exposed."
+    "description": "Demo-only BONAGO market data and AI analysis. No order execution endpoints are exposed. Protected by a server-side Bearer API key."
   },
   "servers": [
     {
