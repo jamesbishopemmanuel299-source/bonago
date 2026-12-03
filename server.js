@@ -474,6 +474,31 @@ app.post("/api/chatgpt/v1/chat",requireChatGPTKey,express.json({limit:"16kb"}),a
   }catch(e){res.status(503).json({error:e.message||"AI unavailable."})}
 });
 
+const MCP_TOOLS = [{name:"bonago_list_markets",description:"Search active public Deriv markets.",inputSchema:{type:"object",properties:{query:{type:"string"}},additionalProperties:false},annotations:{readOnlyHint:true}},{name:"bonago_scan_market",description:"Fetch public Deriv candles and return BUY SELL HOLD analysis. No trades.",inputSchema:{type:"object",properties:{symbol:{type:"string"},timeframe_minutes:{type:"integer",enum:[1,5,15,60]},count:{type:"integer",minimum:20,maximum:100}},required:["symbol"],additionalProperties:false},annotations:{readOnlyHint:true}},{name:"bonago_ask",description:"Ask BONAGO trading education and risk questions.",inputSchema:{type:"object",properties:{question:{type:"string",maxLength:3000}},required:["question"],additionalProperties:false},annotations:{readOnlyHint:true}}];
+app.post("/mcp",express.json({limit:"64kb"}),async function(req,res){
+const body=req.body;
+if(!body||body.jsonrpc!=="2.0"||typeof body.method!=="string")return res.status(400).json({jsonrpc:"2.0",id:null,error:{code:-32600,message:"Invalid request"}});
+const id=body.id;
+function fail(code,message){return res.status(200).json({jsonrpc:"2.0",id:id,error:{code:code,message:message}});}
+function success(result){return res.status(200).json({jsonrpc:"2.0",id:id,result:result});}
+if(body.method==="notifications/initialized")return res.status(202).end();
+if(body.method==="initialize")return success({protocolVersion:"2025-03-26",capabilities:{tools:{listChanged:false}},serverInfo:{name:"bonago-ai-trading",version:"1.1.0"},instructions:"BONAGO offers public market discovery, candle analysis and trading education. Demo-only. No private account data or trade execution."});
+if(body.method==="ping")return success({});
+if(body.method==="tools/list")return success({tools:MCP_TOOLS});
+if(body.method!=="tools/call")return fail(-32601,"Method not found.");
+const name=body.params&&body.params.name;
+const args=body.params&&body.params.arguments||{};
+if(!MCP_TOOLS.some(function(t){return t.name===name;}))return fail(-32602,"Unknown tool.");
+if(!enforceAiRateLimit(req,res,10))return;
+if(!BONAGO_CHATGPT_API_KEY)return res.status(503).json({jsonrpc:"2.0",id:id,error:{code:-32000,message:"Add BONAGO_CHATGPT_API_KEY to Render and redeploy."}});
+let endpoint="";
+let options={headers:{Authorization:"Bearer "+BONAGO_CHATGPT_API_KEY}};
+if(name==="bonago_list_markets")endpoint="/api/chatgpt/v1/markets";
+if(name==="bonago_scan_market"){const tf=Number(args.timeframe_minutes||5);const gran={1:60,5:300,15:900,60:3600}[tf];if(!args.symbol||!gran)return fail(-32602,"Provide symbol and timeframe_minutes 1, 5, 15 or 60.");const q=new URLSearchParams({symbol:String(args.symbol),granularity:String(gran),count:String(args.count||60)});endpoint="/api/chatgpt/v1/market-scan?"+q.toString();}
+if(name==="bonago_ask"){const question=String(args.question||"").trim();if(!question||question.length>3000)return fail(-32602,"Question is required and must be under 3,000 characters.");endpoint="/api/chatgpt/v1/chat";options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify({message:question});}
+try{const response=await fetch("http://127.0.0.1:"+PORT+endpoint,options);const data=await response.json();if(!response.ok)return success({content:[{type:"text",text:data.error||"Request failed"}],isError:true});return success({content:[{type:"text",text:JSON.stringify(data,null,2)}],structuredContent:data});}catch(error){return fail(-32603,"BONAGO service request failed.");}
+});
+app.get("/mcp",function(req,res){res.status(405).set("Allow","POST").send("Use Streamable HTTP POST.");});
 app.use(express.static(ROOT, {
   index: "index.html",
   extensions: ["html"],
