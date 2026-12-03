@@ -395,7 +395,7 @@ app.post("/api/ai/chat", express.json({limit:"24kb"}), async (req,res) => {
   if (!messages.length || messages[messages.length-1].role!=="user") return res.status(400).json({error:"Send a user message."});
   try {
     const result=await groqChat({model:GROQ_MODEL,temperature:0.25,max_completion_tokens:900,messages:[
-      {role:"system",content:"You are BONAGO AI, a helpful trading copilot inside the BONAGO app. Explain markets, trading concepts, risk controls and how to use the app. Be concise and honest. Do not claim to have live prices, live market access, account balances or current positions unless supplied in the conversation. Never guarantee profit. BONAGO is demo-only: never encourage or enable live orders. Do not claim to place, modify or close trades. For a live market scan, explain that BONAGO's connected ChatGPT Action can retrieve Deriv candles and run a scan; otherwise ask the user to open Markets/Trading for live data. Encourage risk management and explain uncertainty."},
+      {role:"system",content:"You are BONAGO AI, a helpful trading copilot inside the BONAGO app. Explain markets, trading concepts, risk controls and how to use the app. Be concise and honest. Do not claim to have live prices, live market access, account balances or current positions unless supplied in the conversation. Never guarantee profit. BONAGO is demo-only: never encourage or enable live orders. Do not claim to place, modify or close trades. For live market scans, explain that this embedded chat does not fetch live candles; users can use the separate BONAGO Custom GPT Action if they have configured it, or inspect Markets/Trading for live data. Encourage risk management and explain uncertainty."},
       ...messages
     ]});
     const answer=result.choices?.[0]?.message?.content;
@@ -434,6 +434,7 @@ function derivPublicRequest(payload){
   });
 }
 app.get("/api/chatgpt/v1/markets",requireChatGPTKey,async(_req,res)=>{
+  if(!enforceAiRateLimit(_req,res,30)) return;
   try{
     const data=await derivPublicRequest({active_symbols:"brief",product_type:"basic"});
     const symbols=(data.active_symbols||[]).filter(x=>x.is_trading_suspended!==1).map(x=>({symbol:x.symbol,display_name:x.display_name,market:x.market,submarket:x.submarket})).slice(0,250);
@@ -441,6 +442,7 @@ app.get("/api/chatgpt/v1/markets",requireChatGPTKey,async(_req,res)=>{
   }catch(e){res.status(502).json({error:e.message})}
 });
 app.get("/api/chatgpt/v1/market-scan",requireChatGPTKey,async(req,res)=>{
+  if(!enforceAiRateLimit(req,res,12)) return;
   const symbol=String(req.query.symbol||"");
   const granularity=Number(req.query.granularity||60);
   const count=Number(req.query.count||60);
@@ -451,15 +453,16 @@ app.get("/api/chatgpt/v1/market-scan",requireChatGPTKey,async(req,res)=>{
     const candles=(market.candles||[]).map(c=>({open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close),epoch:Number(c.epoch)}));
     if(candles.length<20||candles.some(c=>![c.open,c.high,c.low,c.close].every(Number.isFinite)||c.high<c.low||c.high<Math.max(c.open,c.close)||c.low>Math.min(c.open,c.close))) return res.status(502).json({error:"Deriv returned insufficient or invalid candles."});
     const result=await groqChat({model:GROQ_MODEL,temperature:0.1,max_completion_tokens:600,messages:[
-      {role:"system",content:"You are a cautious technical market analyst. Use only supplied OHLC candles. Return BUY, SELL or HOLD. Prefer HOLD if evidence is mixed. Confidence is an estimate, not a probability guarantee. State trend, momentum, support/resistance context and risk flags. Never promise profit or recommend live trading."},
+      {role:"system",content:"You are a cautious technical market analyst. Use only supplied OHLC candles. Return BUY, SELL or HOLD. Prefer HOLD if evidence is mixed. Confidence is an estimate, not a probability guarantee. State trend, momentum, support/resistance context and risk flags. Never promise profit or recommend live trading. If signal is HOLD or no valid setup exists, set entry, stop_loss and all take-profit values to 0."},
       {role:"user",content:"Analyse "+symbol+" on "+granularity+"-second candles, oldest to newest: "+JSON.stringify(candles)}
-    ],response_format:{type:"json_schema",json_schema:{name:"bonago_market_scan",strict:true,schema:{type:"object",properties:{signal:{type:"string",enum:["BUY","SELL","HOLD"]},confidence:{type:"integer"},trend:{type:"string"},analysis:{type:"string"},risk_flags:{type:"array",items:{type:"string"}},entry:{type:["number","null"]},stop_loss:{type:["number","null"]},take_profit_1:{type:["number","null"]},take_profit_2:{type:["number","null"]},take_profit_3:{type:["number","null"]}},required:["signal","confidence","trend","analysis","risk_flags","entry","stop_loss","take_profit_1","take_profit_2","take_profit_3"],additionalProperties:false}}}});
+    ],response_format:{type:"json_schema",json_schema:{name:"bonago_market_scan",strict:true,schema:{type:"object",properties:{signal:{type:"string",enum:["BUY","SELL","HOLD"]},confidence:{type:"integer"},trend:{type:"string"},analysis:{type:"string"},risk_flags:{type:"array",items:{type:"string"}},entry:{type:"number"},stop_loss:{type:"number"},take_profit_1:{type:"number"},take_profit_2:{type:"number"},take_profit_3:{type:"number"}},required:["signal","confidence","trend","analysis","risk_flags","entry","stop_loss","take_profit_1","take_profit_2","take_profit_3"],additionalProperties:false}}}});
     const scan=JSON.parse(result.choices?.[0]?.message?.content||"{}");
     if(!["BUY","SELL","HOLD"].includes(scan.signal)||!Number.isInteger(scan.confidence)||scan.confidence<0||scan.confidence>100||!Array.isArray(scan.risk_flags)) return res.status(502).json({error:"AI returned an invalid market scan."});
     res.json({symbol,granularity_seconds:granularity,candles_used:candles.length,latest_candle_epoch:candles[candles.length-1].epoch,mode:"demo-only",provider:"Deriv + Groq",model:GROQ_MODEL,...scan,disclaimer:"Analysis is informational, not a guarantee. Demo only; no order was placed."});
   }catch(e){console.error("ChatGPT market scan failed:",e.message);res.status(502).json({error:e.message||"Market scan failed."})}
 });
 app.post("/api/chatgpt/v1/chat",requireChatGPTKey,express.json({limit:"16kb"}),async(req,res)=>{
+  if(!enforceAiRateLimit(req,res,12)) return;
   const message=String(req.body?.message||"").trim();
   if(!message||message.length>3000)return res.status(400).json({error:"message is required and must be under 3,000 characters."});
   try{
