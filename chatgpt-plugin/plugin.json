@@ -1,0 +1,44 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bonago-ai-trading",
+  "version": "1.1.0",
+  "description": "BONAGO AI provides Deriv market discovery, Bitcoin, Forex and Gold candle analysis, and trading education with demo-only safeguards.",
+  "author": {
+    "name": "BONAGO"
+  },
+  "homepage": "https://bonago-1.onrender.com/",
+  "repository": "https://github.com/jamesbishopemmanuel299-source/bonago",
+  "license": "Proprietary",
+  "keywords": [
+    "trading",
+    "market-analysis",
+    "bitcoin",
+    "forex",
+    "gold",
+    "deriv",
+    "risk-management"
+  ],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/bonago-trading/SKILL.md",
+      "interface": {
+        "displayName": "BONAGO AI Trading",
+        "shortDescription": "AI market scans and trading education",
+        "longDescription": "Search Deriv markets, scan live public candles for Bitcoin, Forex, Gold and other supported markets, and ask BONAGO AI about trading strategies and risk. Analysis only: no order placement or private account access.",
+        "developerName": "BONAGO",
+        "category": "Finance",
+        "capabilities": [
+          "Read"
+        ],
+        "websiteURL": "https://bonago-1.onrender.com/",
+        "privacyPolicyURL": "https://bonago-1.onrender.com/privacy.html",
+        "termsOfServiceURL": "https://bonago-1.onrender.com/terms.html",
+        "defaultPrompt": [
+          "Use BONAGO to scan Bitcoin on the 5-minute timeframe.",
+          "Find the Deriv symbol for Gold and analyse its 15-minute candles.",
+          "Ask BONAGO to explain risk management for a $100 demo account."
+        ]
+      }
+    }
+  }
+}
