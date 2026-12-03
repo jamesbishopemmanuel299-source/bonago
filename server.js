@@ -1,6 +1,7 @@
 const express = require("express");
 const path = require("path");
 const crypto = require("crypto");
+const WebSocket = require("ws");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 10000;
@@ -380,6 +381,94 @@ app.post("/api/ai/command", express.json({limit:"8kb"}), async (req,res) => {
     if(!["configure","start","stop","analyze"].includes(parsed.intent)||!/^[A-Za-z0-9_]{2,32}$/.test(parsed.symbol)||![1,3,5].includes(parsed.duration_minutes)||!Number.isFinite(parsed.stake)||parsed.stake<0.35||parsed.stake>100||!Number.isInteger(parsed.max_trades)||parsed.max_trades<1||parsed.max_trades>20||!Number.isFinite(parsed.loss_limit)||parsed.loss_limit<=0||!Number.isFinite(parsed.profit_target)||parsed.profit_target<=0) return res.status(502).json({error:"The AI returned invalid settings. No changes were made.",code:"GROQ_INVALID_OUTPUT"});
     return res.json({...parsed,model:GROQ_MODEL,mode:"demo-only"});
   } catch(e) { console.error("Groq command parse failed:", JSON.stringify({code:e.publicCode||"GROQ_FAILURE",providerStatus:e.providerStatus,providerCode:e.providerCode,providerMessage:e.providerMessage||e.message})); return res.status(503).json({error:e.message||"AI command service unavailable. No trade was placed.",code:e.publicCode||"GROQ_FAILURE",providerStatus:e.providerStatus,providerCode:e.providerCode,providerMessage:e.providerMessage}); }
+});
+
+
+
+// Natural-language BONAGO assistant embedded in the website. It can explain
+// trading concepts and settings, but this endpoint never places orders.
+app.post("/api/ai/chat", express.json({limit:"24kb"}), async (req,res) => {
+  if (!enforceAiRateLimit(req,res,20)) return;
+  const incoming=Array.isArray(req.body?.messages)?req.body.messages:[];
+  const messages=incoming.slice(-12).filter(m=>["user","assistant"].includes(m?.role)&&typeof m?.content==="string")
+    .map(m=>({role:m.role,content:m.content.slice(0,4000)}));
+  if (!messages.length || messages[messages.length-1].role!=="user") return res.status(400).json({error:"Send a user message."});
+  try {
+    const result=await groqChat({model:GROQ_MODEL,temperature:0.25,max_completion_tokens:900,messages:[
+      {role:"system",content:"You are BONAGO AI, a helpful trading copilot inside the BONAGO app. Explain markets, trading concepts, risk controls and how to use the app. Be concise and honest. Do not claim to have live prices, live market access, account balances or current positions unless supplied in the conversation. Never guarantee profit. BONAGO is demo-only: never encourage or enable live orders. Do not claim to place, modify or close trades. For a live market scan, explain that BONAGO's connected ChatGPT Action can retrieve Deriv candles and run a scan; otherwise ask the user to open Markets/Trading for live data. Encourage risk management and explain uncertainty."},
+      ...messages
+    ]});
+    const answer=result.choices?.[0]?.message?.content;
+    if(typeof answer!=="string"||!answer.trim()) return res.status(502).json({error:"BONAGO AI returned an empty response."});
+    return res.json({reply:answer,provider:"Groq",model:GROQ_MODEL,mode:"demo-only"});
+  } catch(e) {
+    console.error("BONAGO chat failed:",e.publicCode||e.message);
+    return res.status(503).json({error:e.message||"BONAGO AI is temporarily unavailable.",code:e.publicCode||"GROQ_FAILURE"});
+  }
+});
+
+// GPT Actions integration. Set BONAGO_CHATGPT_API_KEY in Render before use.
+// The key is checked on the server and is never sent to the browser.
+const BONAGO_CHATGPT_API_KEY=process.env.BONAGO_CHATGPT_API_KEY||"";
+function requireChatGPTKey(req,res,next){
+  if(!BONAGO_CHATGPT_API_KEY) return res.status(503).json({error:"BONAGO ChatGPT integration is not configured. Add BONAGO_CHATGPT_API_KEY to Render Environment."});
+  const supplied=String(req.headers.authorization||"").replace(/^Bearer\s+/i,"");
+  const a=Buffer.from(supplied),b=Buffer.from(BONAGO_CHATGPT_API_KEY);
+  if(!supplied||a.length!==b.length||!crypto.timingSafeEqual(a,b)) return res.status(401).json({error:"Unauthorized. Configure the BONAGO API key in your GPT Action."});
+  next();
+}
+function derivPublicRequest(payload){
+  return new Promise((resolve,reject)=>{
+    if(!DERIV_APP_ID||!/^\d+$/.test(DERIV_APP_ID)) return reject(new Error("BONAGO Deriv numeric App ID is not configured."));
+    const ws=new WebSocket("wss://ws.derivws.com/websockets/v3?app_id="+encodeURIComponent(DERIV_APP_ID));
+    const timer=setTimeout(()=>{try{ws.close()}catch{};reject(new Error("Deriv market-data request timed out."))},12000);
+    ws.on("open",()=>ws.send(JSON.stringify({...payload,req_id:1})));
+    ws.on("message",raw=>{
+      let data;try{data=JSON.parse(raw.toString())}catch{return}
+      if(data.req_id!==1&&!data.error)return;
+      clearTimeout(timer);try{ws.close()}catch{}
+      if(data.error)return reject(new Error(data.error.message||"Deriv market-data request failed."));
+      resolve(data);
+    });
+    ws.on("error",err=>{clearTimeout(timer);reject(new Error("Could not connect to Deriv market data: "+err.message))});
+  });
+}
+app.get("/api/chatgpt/v1/markets",requireChatGPTKey,async(_req,res)=>{
+  try{
+    const data=await derivPublicRequest({active_symbols:"brief",product_type:"basic"});
+    const symbols=(data.active_symbols||[]).filter(x=>x.is_trading_suspended!==1).map(x=>({symbol:x.symbol,display_name:x.display_name,market:x.market,submarket:x.submarket})).slice(0,250);
+    res.json({mode:"demo-only",provider:"Deriv",symbols});
+  }catch(e){res.status(502).json({error:e.message})}
+});
+app.get("/api/chatgpt/v1/market-scan",requireChatGPTKey,async(req,res)=>{
+  const symbol=String(req.query.symbol||"");
+  const granularity=Number(req.query.granularity||60);
+  const count=Number(req.query.count||60);
+  if(!/^[A-Za-z0-9_]{2,32}$/.test(symbol)) return res.status(400).json({error:"Provide a valid Deriv symbol."});
+  if(![60,300,900,3600].includes(granularity)||!Number.isInteger(count)||count<20||count>100) return res.status(400).json({error:"granularity must be 60, 300, 900 or 3600 seconds; count must be 20–100."});
+  try{
+    const market=await derivPublicRequest({ticks_history:symbol,adjust_start_time:1,count,end:"latest",granularity,style:"candles"});
+    const candles=(market.candles||[]).map(c=>({open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close),epoch:Number(c.epoch)}));
+    if(candles.length<20||candles.some(c=>![c.open,c.high,c.low,c.close].every(Number.isFinite)||c.high<c.low||c.high<Math.max(c.open,c.close)||c.low>Math.min(c.open,c.close))) return res.status(502).json({error:"Deriv returned insufficient or invalid candles."});
+    const result=await groqChat({model:GROQ_MODEL,temperature:0.1,max_completion_tokens:600,messages:[
+      {role:"system",content:"You are a cautious technical market analyst. Use only supplied OHLC candles. Return BUY, SELL or HOLD. Prefer HOLD if evidence is mixed. Confidence is an estimate, not a probability guarantee. State trend, momentum, support/resistance context and risk flags. Never promise profit or recommend live trading."},
+      {role:"user",content:"Analyse "+symbol+" on "+granularity+"-second candles, oldest to newest: "+JSON.stringify(candles)}
+    ],response_format:{type:"json_schema",json_schema:{name:"bonago_market_scan",strict:true,schema:{type:"object",properties:{signal:{type:"string",enum:["BUY","SELL","HOLD"]},confidence:{type:"integer"},trend:{type:"string"},analysis:{type:"string"},risk_flags:{type:"array",items:{type:"string"}},entry:{type:["number","null"]},stop_loss:{type:["number","null"]},take_profit_1:{type:["number","null"]},take_profit_2:{type:["number","null"]},take_profit_3:{type:["number","null"]}},required:["signal","confidence","trend","analysis","risk_flags","entry","stop_loss","take_profit_1","take_profit_2","take_profit_3"],additionalProperties:false}}}});
+    const scan=JSON.parse(result.choices?.[0]?.message?.content||"{}");
+    if(!["BUY","SELL","HOLD"].includes(scan.signal)||!Number.isInteger(scan.confidence)||scan.confidence<0||scan.confidence>100||!Array.isArray(scan.risk_flags)) return res.status(502).json({error:"AI returned an invalid market scan."});
+    res.json({symbol,granularity_seconds:granularity,candles_used:candles.length,latest_candle_epoch:candles[candles.length-1].epoch,mode:"demo-only",provider:"Deriv + Groq",model:GROQ_MODEL,...scan,disclaimer:"Analysis is informational, not a guarantee. Demo only; no order was placed."});
+  }catch(e){console.error("ChatGPT market scan failed:",e.message);res.status(502).json({error:e.message||"Market scan failed."})}
+});
+app.post("/api/chatgpt/v1/chat",requireChatGPTKey,express.json({limit:"16kb"}),async(req,res)=>{
+  const message=String(req.body?.message||"").trim();
+  if(!message||message.length>3000)return res.status(400).json({error:"message is required and must be under 3,000 characters."});
+  try{
+    const out=await groqChat({model:GROQ_MODEL,temperature:0.2,max_completion_tokens:700,messages:[
+      {role:"system",content:"You are BONAGO, a demo-only trading copilot. Explain market analysis and trading risk. Do not claim live data unless it is supplied. Do not execute or recommend live orders. Never guarantee profits."},
+      {role:"user",content:message}
+    ]});
+    res.json({reply:out.choices?.[0]?.message?.content||"",mode:"demo-only"});
+  }catch(e){res.status(503).json({error:e.message||"AI unavailable."})}
 });
 
 app.use(express.static(ROOT, {
