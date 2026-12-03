@@ -39,3 +39,24 @@ The repository changes have not been validated against a live Deriv account from
 OAuth sessions and pending PKCE state are currently held in the Node.js process memory. They are cleared when Render restarts the service and are not shared across multiple instances. A production multi-instance deployment should use a secure shared session store with encryption and expiry.
 
 Trading is high risk. Demo-test thoroughly; no strategy guarantees profit.
+
+
+## BONAGO conversational AI and ChatGPT Actions
+
+The in-app AI chat uses the existing Groq backend through `/api/ai/chat`. It is conversational and does not place trades.
+
+BONAGO also exposes a secured API for a Custom GPT Action:
+- OpenAPI schema: `https://bonago-1.onrender.com/openapi.json`
+- Active Deriv market list: `GET /api/chatgpt/v1/markets`
+- Live candle scan: `GET /api/chatgpt/v1/market-scan?symbol=R_100&granularity=60&count=60`
+- BONAGO Q&A: `POST /api/chatgpt/v1/chat`
+
+### Configure the API key
+
+1. Generate a long random API key (at least 32 random bytes).
+2. In the Render service Environment, add `BONAGO_CHATGPT_API_KEY` with that value and redeploy.
+3. In ChatGPT, create a Custom GPT, open **Configure → Actions → Create new action**, and import `https://bonago-1.onrender.com/openapi.json`.
+4. Set Action Authentication to **API Key → Bearer**, and paste the same key as the secret.
+5. Use the companion instructions in `BONAGO-GPT-INSTRUCTIONS.md` as the GPT's instructions and test the market list and scan actions.
+
+Do not put the API key in frontend code or commit it to GitHub. The API only exposes market data and analysis; there are no order-placement endpoints. All BONAGO trading controls remain Demo-only.
