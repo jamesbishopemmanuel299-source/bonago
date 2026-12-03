@@ -1,0 +1,141 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BONAGO Trading Assistant API",
+    "version": "1.0.0",
+    "description": "Demo-only BONAGO market data and AI analysis. No order execution endpoints are exposed."
+  },
+  "servers": [
+    {
+      "url": "https://bonago-1.onrender.com"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "API key"
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/chatgpt/v1/markets": {
+      "get": {
+        "operationId": "listDerivMarkets",
+        "summary": "List active Deriv markets",
+        "responses": {
+          "200": {
+            "description": "Active market symbols"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "502": {
+            "description": "Market data unavailable"
+          }
+        }
+      }
+    },
+    "/api/chatgpt/v1/market-scan": {
+      "get": {
+        "operationId": "scanDerivMarket",
+        "summary": "Fetch live Deriv candles and return a cautious AI market scan",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Deriv symbol, for example R_100 or frxXAUUSD"
+          },
+          {
+            "name": "granularity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "enum": [
+                60,
+                300,
+                900,
+                3600
+              ],
+              "default": 60
+            },
+            "description": "Candle duration in seconds"
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 20,
+              "maximum": 100,
+              "default": 60
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Candles and BUY/SELL/HOLD analysis"
+          },
+          "400": {
+            "description": "Invalid scan parameters"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "502": {
+            "description": "Deriv or AI service unavailable"
+          }
+        }
+      }
+    },
+    "/api/chatgpt/v1/chat": {
+      "post": {
+        "operationId": "askBonago",
+        "summary": "Ask BONAGO a trading question",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "message": {
+                    "type": "string",
+                    "maxLength": 3000
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "BONAGO response"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "503": {
+            "description": "AI service unavailable"
+          }
+        }
+      }
+    }
+  }
+}
